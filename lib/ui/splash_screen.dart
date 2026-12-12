@@ -14,6 +14,7 @@ class _SplashScreenState extends State<SplashScreen> {
   static const String _title = 'ELSA AI';
   late final List<bool> _visibleLetters =
       List<bool>.filled(_title.length, false);
+  bool _showLogo = false;
   bool _readyToTransition = false;
 
   @override
@@ -23,7 +24,10 @@ class _SplashScreenState extends State<SplashScreen> {
   }
 
   Future<void> _startAnimation() async {
-    await Future.delayed(const Duration(milliseconds: 600));
+    await Future.delayed(const Duration(milliseconds: 250));
+    if (!mounted) return;
+    setState(() => _showLogo = true);
+    await Future.delayed(const Duration(milliseconds: 350));
 
     for (int i = 0; i < _title.length; i++) {
       if (!mounted) return;
@@ -60,27 +64,42 @@ class _SplashScreenState extends State<SplashScreen> {
         child: AnimatedOpacity(
           opacity: _readyToTransition ? 0.0 : 1.0,
           duration: const Duration(milliseconds: 400),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: List.generate(_title.length, (index) {
-              return Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2.0),
-                child: AnimatedOpacity(
-                  opacity: _visibleLetters[index] ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 500),
-                  child: Text(
-                    _title[index],
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 48,
-                      fontWeight: FontWeight.w300,
-                      letterSpacing: 14.0,
-                      fontFamily: 'Segoe UI',
-                    ),
-                  ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AnimatedOpacity(
+                opacity: _showLogo ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 600),
+                child: Image.asset(
+                  'assets/images/elsa_logo.png',
+                  width: 96,
+                  height: 96,
                 ),
-              );
-            }),
+              ),
+              const SizedBox(height: 28),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: List.generate(_title.length, (index) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2.0),
+                    child: AnimatedOpacity(
+                      opacity: _visibleLetters[index] ? 1.0 : 0.0,
+                      duration: const Duration(milliseconds: 500),
+                      child: Text(
+                        _title[index],
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 48,
+                          fontWeight: FontWeight.w300,
+                          letterSpacing: 14.0,
+                          fontFamily: 'Segoe UI',
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              ),
+            ],
           ),
         ),
       ),
