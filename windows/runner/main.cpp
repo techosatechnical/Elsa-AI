@@ -13,6 +13,18 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     CreateAndAttachConsole();
   }
 
+  // Ensure working directory is the executable's own folder (critical when
+  // launched directly as Windows Winlogon Shell from C:\Windows\System32).
+  wchar_t exe_path[MAX_PATH];
+  if (::GetModuleFileNameW(nullptr, exe_path, MAX_PATH) > 0) {
+    std::wstring exe_dir(exe_path);
+    size_t slash = exe_dir.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) {
+      exe_dir.resize(slash);
+      ::SetCurrentDirectoryW(exe_dir.c_str());
+    }
+  }
+
   // Initialize COM, so that it is available for use in the library and/or
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
