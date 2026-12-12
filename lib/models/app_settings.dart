@@ -29,7 +29,7 @@ class AppSettings {
   static const String defaultVoice = 'Kore';
   static const String defaultComPort = String.fromEnvironment(
     'ARDUINO_COM_PORT',
-    defaultValue: 'COM5',
+    defaultValue: 'COM3',
   );
   static const int defaultBaudRate = 9600;
 
@@ -82,9 +82,9 @@ class AppSettings {
   static Future<AppSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
     final savedPort = prefs.getString('arduino_com_port');
-    // Migrate legacy COM3 default to COM5
+    // Migrate legacy COM5 default to COM3
     final effectivePort =
-        (savedPort == null || savedPort.isEmpty || savedPort == 'COM3')
+        (savedPort == null || savedPort.isEmpty || savedPort == 'COM5')
             ? defaultComPort
             : savedPort;
     return AppSettings(

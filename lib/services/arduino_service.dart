@@ -30,7 +30,7 @@ class ArduinoService extends ChangeNotifier {
   SerialPort? _port;
   bool _isConnected = false;
   bool _isSimulated = false;
-  String _portName = 'COM5';
+  String _portName = 'COM3';
   int _baudRate = 9600;
   bool _isTalking = false;
   bool _surveillanceActive = false;
@@ -98,10 +98,10 @@ class ArduinoService extends ChangeNotifier {
     _baudRate = baudRate;
     refreshPorts();
 
-    // Auto-select COM5 if the requested port is unavailable but COM5 is present
+    // Auto-select COM3 if the requested port is unavailable but COM3 is present
     if (!_availablePorts.contains(_portName) &&
-        _availablePorts.contains('COM5')) {
-      _portName = 'COM5';
+        _availablePorts.contains('COM3')) {
+      _portName = 'COM3';
     }
 
     if (_portName.isEmpty || !_availablePorts.contains(_portName)) {
