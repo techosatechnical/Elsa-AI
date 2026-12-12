@@ -2,7 +2,6 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:window_manager/window_manager.dart';
 
 /// 6-digit PIN screen (`999999`) to exit Windows Kiosk Mode,
 /// adapted from Sentosa's `PinEntryScreen`.
@@ -125,64 +124,57 @@ class _KioskExitScreenState extends State<KioskExitScreen>
                   ),
                   const SizedBox(height: 8),
                   const Text(
-                    'Restore Windows Explorer shell or close Elsa 3.0.',
+                    'Are you sure you want to exit Elsa AI and launch Windows Explorer?',
                     textAlign: TextAlign.center,
                     style: TextStyle(fontSize: 13.5, color: Colors.white60),
                   ),
                   const SizedBox(height: 24),
-                  SizedBox(
-                    width: double.infinity,
-                    child: ElevatedButton(
-                      onPressed: () async {
-                        Navigator.of(context).pop();
-                        Process.runSync('powershell', [
-                          '-Command',
-                          "Start-Process reg -ArgumentList 'add', '\"HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\"', '/v', 'Shell', '/t', 'REG_SZ', '/d', 'explorer.exe', '/f', '/reg:64' -Verb RunAs -Wait -WindowStyle Hidden",
-                        ]);
-                        await Process.start('shutdown', ['/l']);
-                        exit(0);
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFF59E0B),
-                        foregroundColor: Colors.black,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: () => Navigator.of(context).pop(),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white70,
+                            side: const BorderSide(color: Colors.white24),
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          child: const Text(
+                            'Cancel',
+                            style: TextStyle(fontWeight: FontWeight.w600),
+                          ),
                         ),
                       ),
-                      child: const Text(
-                        'Exit Kiosk & Launch Explorer',
-                        style: TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton(
-                      onPressed: () async {
-                        Navigator.of(context).pop();
-                        await windowManager.setFullScreen(false);
-                        exit(0);
-                      },
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        side: const BorderSide(color: Colors.white24),
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: ElevatedButton(
+                          onPressed: () async {
+                            Navigator.of(context).pop();
+                            Process.runSync('powershell', [
+                              '-Command',
+                              "Start-Process reg -ArgumentList 'add', '\"HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\"', '/v', 'Shell', '/t', 'REG_SZ', '/d', 'explorer.exe', '/f', '/reg:64' -Verb RunAs -Wait -WindowStyle Hidden",
+                            ]);
+                            await Process.start('shutdown', ['/l']);
+                            exit(0);
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFFF59E0B),
+                            foregroundColor: Colors.black,
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          child: const Text(
+                            'Exit Kiosk',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
                         ),
                       ),
-                      child: const Text('Close App Only'),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text(
-                      'Go Back',
-                      style: TextStyle(color: Colors.white54),
-                    ),
+                    ],
                   ),
                 ],
               ),

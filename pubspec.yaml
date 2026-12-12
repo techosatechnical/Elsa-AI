@@ -37,10 +37,10 @@ dependencies:
   serial_port_win32: ^3.0.0
   web_socket_channel: ^3.0.3
   record: ^7.2.0
-  mp_audio_stream: ^0.3.0
   shared_preferences: ^2.5.6
   window_manager: ^0.5.2
   google_fonts: ^8.2.1
+  flutter_soloud: ^4.1.7
 
 dev_dependencies:
   flutter_test:

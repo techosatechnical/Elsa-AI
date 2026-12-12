@@ -339,16 +339,21 @@ class _HomeScreenState extends State<HomeScreen> {
                         child: liveText.isNotEmpty
                             ? ConstrainedBox(
                                 key: const ValueKey('live_transcript'),
-                                constraints:
-                                    const BoxConstraints(maxWidth: 820),
-                                child: Text(
-                                  liveText,
-                                  textAlign: TextAlign.center,
-                                  style: GoogleFonts.poppins(
-                                    fontSize: 26,
-                                    fontWeight: FontWeight.w300,
-                                    color: Colors.white,
-                                    height: 1.45,
+                                constraints: const BoxConstraints(
+                                  maxWidth: 820,
+                                  maxHeight: 280,
+                                ),
+                                child: SingleChildScrollView(
+                                  physics: const BouncingScrollPhysics(),
+                                  child: Text(
+                                    liveText,
+                                    textAlign: TextAlign.center,
+                                    style: GoogleFonts.poppins(
+                                      fontSize: 24,
+                                      fontWeight: FontWeight.w300,
+                                      color: Colors.white,
+                                      height: 1.5,
+                                    ),
                                   ),
                                 ),
                               )

@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:mp_audio_stream/mp_audio_stream.dart';
+import 'package:flutter_soloud/flutter_soloud.dart';
 import 'package:record/record.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -17,11 +17,20 @@ enum LiveConnectionState { disconnected, connecting, listening, speaking, error 
 /// Bidirectional real-time voice & tool-calling client for the
 /// Gemini Multimodal Live API (`BidiGenerateContent` WebSocket).
 ///
-/// - Captures 16 kHz mono 16-bit PCM from the Windows microphone via `record`
-/// - Plays 24 kHz mono 16-bit PCM from Gemini Live via `mp_audio_stream`
-/// - Supports fluent English & Malayalam conversation
-/// - Dispatches Arduino Mega tool calls directly to [ArduinoService]
+/// Uses NIRA AI's unbreakable playback & live transcript architecture:
+/// - `flutter_soloud` native C++ `setBufferStream` (`BufferType.s16le`, `BufferingType.released`)
+///   for gap-free, stutter-free 24 kHz mono PCM playback
+/// - Strict microphone lock during model turn + playback + 350ms acoustic grace period
+///   so speaker audio never echoes back or breaks the AI's voice
+/// - 15s response watchdog for automatic recovery
+/// - Arduino Mega function calling & synchronized `Talking` / `stop Talking` gestures
 class GeminiLiveService extends ChangeNotifier {
+  static const int _micSampleRate = 16000;
+  static const int _outputSampleRate = 24000;
+  static const Duration _acousticGracePeriod = Duration(milliseconds: 350);
+  static const Duration _responseWatchdogTimeout = Duration(seconds: 15);
+  static const int _micFrameBytes = 3200; // 100ms @ 16kHz 16-bit mono PCM
+
   final ArduinoService arduinoService;
 
   WebSocketChannel? _channel;
@@ -30,8 +39,10 @@ class GeminiLiveService extends ChangeNotifier {
   final AudioRecorder _recorder = AudioRecorder();
   StreamSubscription<Uint8List>? _micSub;
 
-  final AudioStream _audioOut = getAudioStream();
-  bool _audioOutInitialized = false;
+  final SoLoud _soloud = SoLoud.instance;
+  bool _soloudInitialized = false;
+  AudioSource? _activeStream;
+  SoundHandle? _activeSoundHandle;
 
   LiveConnectionState _state = LiveConnectionState.disconnected;
   String? _errorMessage;
@@ -39,15 +50,23 @@ class GeminiLiveService extends ChangeNotifier {
   bool _setupComplete = false;
   bool _enableTalkingGestures = true;
 
+  // NIRA playback & echo-lock state
+  bool _isPlaying = false;
+  bool _isModelResponding = false;
+  bool _isMicrophoneLocked = false;
+
   double _inputLevel = 0.0;
   double _outputLevel = 0.0;
+
   Timer? _outputDecayTimer;
-  Timer? _stopTalkingTimer;
+  Timer? _playbackPollTimer;
+  Timer? _gracePeriodTimer;
+  Timer? _responseWatchdogTimer;
   Timer? _clearTranscriptTimer;
 
+  String _currentModelTurnRaw = '';
   String _liveTranscript = '';
   final List<int> _micBuffer = [];
-  static const int _micFrameBytes = 3200; // 100ms @ 16kHz, 16-bit mono PCM
 
   final List<ChatMessage> _messages = [];
   String? _activeUserMsgId;
@@ -66,19 +85,16 @@ class GeminiLiveService extends ChangeNotifier {
   String get liveTranscript => _liveTranscript;
   List<ChatMessage> get messages => List.unmodifiable(_messages);
 
-  GeminiLiveService({required this.arduinoService});
+  GeminiLiveService({required this.arduinoService}) {
+    _initAudio();
+  }
 
-  void _initAudioOutput() {
-    if (_audioOutInitialized) return;
-    _audioOut.init(
-      sampleRate: 24000,
-      channels: 1,
-      bufferMilliSec: 8000,
-      waitingBufferMilliSec: 40,
-      fadeOnExhaust: true,
-    );
-    _audioOut.resume();
-    _audioOutInitialized = true;
+  Future<void> _initAudio() async {
+    if (_soloudInitialized) return;
+    try {
+      await _soloud.init();
+      _soloudInitialized = true;
+    } catch (_) {}
   }
 
   void clearMessages() {
@@ -107,7 +123,7 @@ class GeminiLiveService extends ChangeNotifier {
     notifyListeners();
 
     try {
-      _initAudioOutput();
+      await _initAudio();
 
       final uri = Uri.parse(
         'wss://generativelanguage.googleapis.com/ws/'
@@ -168,19 +184,27 @@ class GeminiLiveService extends ChangeNotifier {
 
     final systemPrompt = '${BkCollegeData.systemInstruction}$languageOverride';
 
+    final Map<String, dynamic> generationConfig = {
+      'responseModalities': ['AUDIO'],
+      'speechConfig': {
+        'voiceConfig': {
+          'prebuiltVoiceConfig': {
+            'voiceName': settings.voiceName,
+          },
+        },
+      },
+    };
+
+    if (modelPath.contains('gemini-3.1')) {
+      generationConfig['thinkingConfig'] = {'thinkingLevel': 'minimal'};
+    } else if (modelPath.contains('gemini-2.5')) {
+      generationConfig['thinkingConfig'] = {'thinkingBudget': 0};
+    }
+
     final setupPayload = {
       'setup': {
         'model': modelPath,
-        'generationConfig': {
-          'responseModalities': ['AUDIO'],
-          'speechConfig': {
-            'voiceConfig': {
-              'prebuiltVoiceConfig': {
-                'voiceName': settings.voiceName,
-              },
-            },
-          },
-        },
+        'generationConfig': generationConfig,
         'systemInstruction': {
           'parts': [
             {'text': systemPrompt},
@@ -235,7 +259,8 @@ class GeminiLiveService extends ChangeNotifier {
                   'properties': {
                     'neck': {
                       'type': 'INTEGER',
-                      'description': 'Neck angle (60=right, 90=center, 120=left).',
+                      'description':
+                          'Neck angle (60=right, 90=center, 120=left).',
                     },
                     'left_hand': {
                       'type': 'INTEGER',
@@ -257,7 +282,8 @@ class GeminiLiveService extends ChangeNotifier {
                   'properties': {
                     'enabled': {
                       'type': 'BOOLEAN',
-                      'description': 'true to activate surveillance mode, false to deactivate.',
+                      'description':
+                          'true to activate surveillance mode, false to deactivate.',
                     },
                   },
                   'required': ['enabled'],
@@ -280,6 +306,30 @@ class GeminiLiveService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void _resetResponseWatchdog() {
+    _responseWatchdogTimer?.cancel();
+    _responseWatchdogTimer = Timer(_responseWatchdogTimeout, () {
+      if (_isModelResponding ||
+          _state == LiveConnectionState.speaking ||
+          _isMicrophoneLocked) {
+        _gracePeriodTimer?.cancel();
+        _stopPlayback();
+        _isModelResponding = false;
+        _isMicrophoneLocked = false;
+        if (_state == LiveConnectionState.speaking) {
+          _state = LiveConnectionState.listening;
+        }
+        arduinoService.stopTalking();
+        notifyListeners();
+      }
+    });
+  }
+
+  void _cancelResponseWatchdog() {
+    _responseWatchdogTimer?.cancel();
+    _responseWatchdogTimer = null;
+  }
+
   Future<void> _startMicrophone() async {
     try {
       final hasPerm = await _recorder.hasPermission();
@@ -293,16 +343,20 @@ class GeminiLiveService extends ChangeNotifier {
       final stream = await _recorder.startStream(
         const RecordConfig(
           encoder: AudioEncoder.pcm16bits,
-          sampleRate: 16000,
+          sampleRate: _micSampleRate,
           numChannels: 1,
         ),
       );
 
       _micSub = stream.listen(
         (Uint8List chunk) {
-          // Avoid echo self-interruption while Elsa is speaking on speakers
+          // Strict NIRA acoustic echo lock: never send mic while Elsa is
+          // responding, playing audio, or inside the 350ms grace period.
           if (!_setupComplete ||
               _isMicMuted ||
+              _isMicrophoneLocked ||
+              _isPlaying ||
+              _isModelResponding ||
               _state == LiveConnectionState.speaking) {
             _inputLevel = 0.0;
             _micBuffer.clear();
@@ -344,10 +398,14 @@ class GeminiLiveService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Sends a typed text message into the active Gemini Live session.
   void sendTextMessage(String text) {
     final trimmed = text.trim();
     if (trimmed.isEmpty || !isConnected) return;
+
+    _isModelResponding = true;
+    _isMicrophoneLocked = true;
+    _gracePeriodTimer?.cancel();
+    _resetResponseWatchdog();
 
     _activeUserMsgId = null;
     _messages.add(
@@ -375,6 +433,13 @@ class GeminiLiveService extends ChangeNotifier {
     });
   }
 
+  String _cleanTranscript(String raw) {
+    return raw
+        .replaceAll(RegExp(r'\*\*|\*|__|`|#'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
   void _handleServerMessage(dynamic raw) {
     try {
       final String text;
@@ -388,7 +453,17 @@ class GeminiLiveService extends ChangeNotifier {
 
       final Map<String, dynamic> data = jsonDecode(text);
 
-      // 1. Setup acknowledgement
+      if (data.containsKey('error')) {
+        final err = data['error'];
+        final message =
+            err is Map ? (err['message'] ?? err.toString()) : err.toString();
+        _errorMessage = 'API Error: $message';
+        _state = LiveConnectionState.error;
+        _cleanupSession();
+        notifyListeners();
+        return;
+      }
+
       if (data.containsKey('setupComplete')) {
         _setupComplete = true;
         _state = LiveConnectionState.listening;
@@ -397,7 +472,6 @@ class GeminiLiveService extends ChangeNotifier {
         return;
       }
 
-      // 2. Tool / Function calls for Arduino control
       if (data['toolCall'] != null) {
         final toolCall = data['toolCall'] as Map<String, dynamic>;
         final calls = (toolCall['functionCalls'] as List?) ?? [];
@@ -409,11 +483,11 @@ class GeminiLiveService extends ChangeNotifier {
         return;
       }
 
-      // 3. Server content (audio, transcriptions, interruption, turnComplete)
       final serverContent = data['serverContent'] as Map<String, dynamic>?;
       if (serverContent == null) return;
 
       if (serverContent['interrupted'] == true) {
+        _cancelResponseWatchdog();
         _handleInterruption();
       }
 
@@ -427,97 +501,202 @@ class GeminiLiveService extends ChangeNotifier {
         }
       }
 
-      // Model speech transcription (typed live on screen)
-      final outputTrans =
+      // Model speech transcription (handles both outputTranscription & outputAudioTranscription)
+      String? outputChunk;
+      final outTrans =
           serverContent['outputTranscription'] as Map<String, dynamic>?;
-      if (outputTrans != null && outputTrans['text'] is String) {
-        final chunk = outputTrans['text'] as String;
-        if (chunk.isNotEmpty) {
-          _clearTranscriptTimer?.cancel();
-          if (_activeElsaMsgId == null) {
-            _liveTranscript = chunk;
-          } else {
-            _liveTranscript += chunk;
-          }
-          _appendTranscript(MessageSender.elsa, chunk);
-        }
+      final outAudioTrans =
+          serverContent['outputAudioTranscription'] as Map<String, dynamic>?;
+      if (outTrans != null && outTrans['text'] is String) {
+        outputChunk = outTrans['text'] as String;
+      } else if (outAudioTrans != null && outAudioTrans['text'] is String) {
+        outputChunk = outAudioTrans['text'] as String;
       }
 
-      // Audio / inline data from modelTurn
+      if (outputChunk != null && outputChunk.isNotEmpty) {
+        _appendLiveElsaText(outputChunk);
+      }
+
+      // Model turn parts (audio chunks + optional text fallback)
       final modelTurn = serverContent['modelTurn'] as Map<String, dynamic>?;
       if (modelTurn != null && modelTurn['parts'] is List) {
+        _isModelResponding = true;
+        _isMicrophoneLocked = true;
+        _gracePeriodTimer?.cancel();
+
         for (final part in (modelTurn['parts'] as List)) {
           if (part is! Map<String, dynamic>) continue;
+          final isThought = part['thought'] == true;
+          if (part['text'] is String &&
+              !isThought &&
+              outputChunk == null) {
+            final fallbackText = part['text'] as String;
+            if (fallbackText.isNotEmpty) {
+              _appendLiveElsaText(fallbackText);
+            }
+          }
           final inlineData = part['inlineData'] as Map<String, dynamic>?;
           if (inlineData != null && inlineData['data'] is String) {
             final mime = (inlineData['mimeType'] as String?) ?? '';
-            if (mime.startsWith('audio/pcm')) {
+            if (mime.startsWith('audio/pcm') || mime.isEmpty) {
               final pcmBytes = base64Decode(inlineData['data'] as String);
-              _playPcm24k(pcmBytes);
+              _feedSoloudPcm24k(pcmBytes);
             }
           }
         }
       }
 
       if (serverContent['turnComplete'] == true) {
+        _cancelResponseWatchdog();
+        _isModelResponding = false;
         _activeUserMsgId = null;
         _activeElsaMsgId = null;
-        _scheduleStopTalking();
+        _currentModelTurnRaw = '';
+
+        if (_activeStream != null) {
+          try {
+            _soloud.setDataIsEnded(_activeStream!);
+          } catch (_) {}
+          _waitForPlaybackToFinish();
+        } else {
+          _onPlaybackCompleted();
+        }
+      } else {
+        _resetResponseWatchdog();
       }
     } catch (_) {}
   }
 
-  void _playPcm24k(Uint8List pcmBytes) {
-    if (pcmBytes.length < 2) return;
-    _stopTalkingTimer?.cancel();
+  void _appendLiveElsaText(String chunk) {
+    _clearTranscriptTimer?.cancel();
+    _currentModelTurnRaw += chunk;
+    final cleaned = _cleanTranscript(_currentModelTurnRaw);
+    if (cleaned.isNotEmpty) {
+      _liveTranscript = cleaned;
+    }
+    _appendTranscript(MessageSender.elsa, chunk);
+  }
+
+  /// Streams raw 24kHz mono 16-bit LE PCM directly into SoLoud's C++ buffer
+  /// stream (`BufferType.s16le`, `BufferingType.released`) — identical to NIRA.
+  void _feedSoloudPcm24k(Uint8List pcmBytes) {
+    if (pcmBytes.length < 2 || !_soloudInitialized) return;
     _clearTranscriptTimer?.cancel();
 
-    if (_state != LiveConnectionState.speaking) {
-      _state = LiveConnectionState.speaking;
-      if (_enableTalkingGestures) {
-        arduinoService.startTalking();
+    try {
+      if (_activeStream == null) {
+        _activeStream = _soloud.setBufferStream(
+          sampleRate: _outputSampleRate,
+          channels: Channels.mono,
+          format: BufferType.s16le,
+          bufferingType: BufferingType.released,
+        );
+        _soloud.addAudioDataStream(_activeStream!, pcmBytes);
+        _activeSoundHandle = _soloud.play(_activeStream!);
+
+        _isPlaying = true;
+        if (_state != LiveConnectionState.speaking) {
+          _state = LiveConnectionState.speaking;
+          if (_enableTalkingGestures) {
+            arduinoService.startTalking();
+          }
+        }
+      } else {
+        _soloud.addAudioDataStream(_activeStream!, pcmBytes);
       }
-    }
+    } catch (_) {}
 
-    final samples = _pcm16ToFloat32(pcmBytes);
-    _audioOut.push(samples);
-
-    _outputLevel = _computeRmsFloat32(samples);
+    _outputLevel = _computeRmsPcm16(pcmBytes);
     _outputDecayTimer?.cancel();
     _outputDecayTimer = Timer(const Duration(milliseconds: 220), () {
       _outputLevel = 0.0;
       notifyListeners();
     });
-
     notifyListeners();
   }
 
-  void _scheduleStopTalking() {
-    _stopTalkingTimer?.cancel();
-    _stopTalkingTimer = Timer(const Duration(milliseconds: 650), () {
-      if (_state == LiveConnectionState.speaking) {
-        _state = LiveConnectionState.listening;
-      }
-      _outputLevel = 0.0;
-      arduinoService.stopTalking();
-      notifyListeners();
-    });
+  /// Polls SoLoud every 100ms until the active voice handle has completely
+  /// finished playing all buffered audio (never cutting off the end of speech).
+  void _waitForPlaybackToFinish() {
+    _playbackPollTimer?.cancel();
+    _playbackPollTimer = Timer.periodic(
+      const Duration(milliseconds: 100),
+      (timer) {
+        final handle = _activeSoundHandle;
+        if (handle == null || !_soloud.getIsValidVoiceHandle(handle)) {
+          timer.cancel();
+          _playbackPollTimer = null;
+          _onPlaybackCompleted();
+        }
+      },
+    );
+  }
+
+  void _onPlaybackCompleted() {
+    _isPlaying = false;
+    _activeSoundHandle = null;
+    if (_activeStream != null) {
+      try {
+        _soloud.disposeSource(_activeStream!);
+      } catch (_) {}
+      _activeStream = null;
+    }
+
+    _outputLevel = 0.0;
+    if (_state == LiveConnectionState.speaking) {
+      _state = LiveConnectionState.listening;
+    }
+    arduinoService.stopTalking();
+    notifyListeners();
+
+    _scheduleMicrophoneUnlock();
 
     _clearTranscriptTimer?.cancel();
-    _clearTranscriptTimer = Timer(const Duration(seconds: 4), () {
-      if (_state != LiveConnectionState.speaking) {
+    _clearTranscriptTimer = Timer(const Duration(milliseconds: 3500), () {
+      if (!_isPlaying && !_isModelResponding) {
         _liveTranscript = '';
         notifyListeners();
       }
     });
   }
 
+  void _scheduleMicrophoneUnlock() {
+    _gracePeriodTimer?.cancel();
+    _gracePeriodTimer = Timer(_acousticGracePeriod, () {
+      _isMicrophoneLocked = false;
+      notifyListeners();
+    });
+  }
+
+  void _stopPlayback() {
+    _playbackPollTimer?.cancel();
+    _playbackPollTimer = null;
+    _gracePeriodTimer?.cancel();
+    _isPlaying = false;
+    _isModelResponding = false;
+    _outputLevel = 0.0;
+
+    if (_activeSoundHandle != null) {
+      try {
+        _soloud.stop(_activeSoundHandle!);
+      } catch (_) {}
+      _activeSoundHandle = null;
+    }
+    if (_activeStream != null) {
+      try {
+        _soloud.disposeSource(_activeStream!);
+      } catch (_) {}
+      _activeStream = null;
+    }
+  }
+
   void _handleInterruption() {
-    _stopTalkingTimer?.cancel();
+    _stopPlayback();
+    _isMicrophoneLocked = false;
     _clearTranscriptTimer?.cancel();
     _activeElsaMsgId = null;
+    _currentModelTurnRaw = '';
     _liveTranscript = '';
-    _outputLevel = 0.0;
     if (_state == LiveConnectionState.speaking) {
       _state = LiveConnectionState.listening;
     }
@@ -653,16 +832,6 @@ class GeminiLiveService extends ChangeNotifier {
     }
   }
 
-  Float32List _pcm16ToFloat32(Uint8List bytes) {
-    final bd = ByteData.sublistView(bytes);
-    final count = bytes.length ~/ 2;
-    final out = Float32List(count);
-    for (int i = 0; i < count; i++) {
-      out[i] = bd.getInt16(i * 2, Endian.little) / 32768.0;
-    }
-    return out;
-  }
-
   double _computeRmsPcm16(Uint8List bytes) {
     if (bytes.length < 2) return 0.0;
     final bd = ByteData.sublistView(bytes);
@@ -676,26 +845,18 @@ class GeminiLiveService extends ChangeNotifier {
     return (rms * 4.0).clamp(0.0, 1.0);
   }
 
-  double _computeRmsFloat32(Float32List samples) {
-    if (samples.isEmpty) return 0.0;
-    double sumSq = 0.0;
-    for (int i = 0; i < samples.length; i += 4) {
-      final s = samples[i];
-      sumSq += s * s;
-    }
-    final rms = math.sqrt(sumSq / math.max(1, samples.length / 4));
-    return (rms * 3.5).clamp(0.0, 1.0);
-  }
-
   void _cleanupSession() {
     _setupComplete = false;
     _inputLevel = 0.0;
     _outputLevel = 0.0;
+    _currentModelTurnRaw = '';
     _liveTranscript = '';
     _micBuffer.clear();
     _outputDecayTimer?.cancel();
-    _stopTalkingTimer?.cancel();
     _clearTranscriptTimer?.cancel();
+    _cancelResponseWatchdog();
+    _stopPlayback();
+    _isMicrophoneLocked = false;
     _micSub?.cancel();
     _micSub = null;
     _recorder.stop().catchError((_) => null);
@@ -719,8 +880,10 @@ class GeminiLiveService extends ChangeNotifier {
   void dispose() {
     _cleanupSession();
     _recorder.dispose();
-    if (_audioOutInitialized) {
-      _audioOut.uninit();
+    if (_soloudInitialized) {
+      try {
+        _soloud.deinit();
+      } catch (_) {}
     }
     super.dispose();
   }
