@@ -7,6 +7,7 @@ import 'package:mp_audio_stream/mp_audio_stream.dart';
 import 'package:record/record.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../data/bk_college_data.dart';
 import '../models/app_settings.dart';
 import '../models/chat_message.dart';
 import 'arduino_service.dart';
@@ -157,27 +158,15 @@ class GeminiLiveService extends ChangeNotifier {
         ? settings.modelName
         : 'models/${settings.modelName}';
 
-    final languageDirective = switch (settings.languageMode) {
-      LanguageMode.bilingual =>
-        'You are fluent in both English and Malayalam (മലയാളം). '
-            'Automatically understand and reply naturally in whichever language the user speaks — '
-            'if they speak Malayalam, reply in natural conversational Malayalam; '
-            'if they speak English, reply in clear English; '
-            'you also handle Manglish (mixed Malayalam and English) effortlessly.',
+    final languageOverride = switch (settings.languageMode) {
+      LanguageMode.bilingual => '',
       LanguageMode.english =>
-        'Always respond in clear, friendly, concise English.',
+        '\nOVERRIDE: Always respond in clear, friendly, concise English.',
       LanguageMode.malayalam =>
-        'Always respond in natural, friendly, conversational Malayalam (മലയാളം).',
+        '\nOVERRIDE: Always respond in natural, friendly, conversational Malayalam (മലയാളം).',
     };
 
-    final systemPrompt = '''
-You are Elsa, a friendly and helpful AI-powered humanoid robot built by Techosa Robotics.
-$languageDirective
-Keep your spoken responses warm, natural, and concise so conversation feels snappy and lifelike.
-You are physically connected to an Arduino Mega robot body equipped with a neck servo, left and right hand servos, motorized wheels, and ultrasonic obstacle sensors.
-Whenever the user asks you (in English or Malayalam) to wave, say hi, look around, move forward/backward/left/right, stop, move your hands/head, or toggle surveillance mode, call the corresponding Arduino tool immediately and confirm verbally.
-Do not mention that you are Gemini or made by Google; you are Elsa by Techosa Robotics.
-''';
+    final systemPrompt = '${BkCollegeData.systemInstruction}$languageOverride';
 
     final setupPayload = {
       'setup': {
