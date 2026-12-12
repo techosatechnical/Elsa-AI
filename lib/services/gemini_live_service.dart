@@ -257,22 +257,24 @@ class GeminiLiveService extends ChangeNotifier {
               {
                 'name': 'control_servos',
                 'description':
-                    'Set exact angles (0 to 180 degrees) for the robot neck, left hand, or right hand servos.',
+                    'Set safe angles for the robot neck, left hand, or right hand servos within mechanical limits.',
                 'parameters': {
                   'type': 'OBJECT',
                   'properties': {
                     'neck': {
                       'type': 'INTEGER',
                       'description':
-                          'Neck angle (60=right, 90=center, 120=left).',
+                          'Neck angle strictly between 45 and 135 degrees (45=right, 90=center, 135=left).',
                     },
                     'left_hand': {
                       'type': 'INTEGER',
-                      'description': 'Left hand servo angle (0 to 180).',
+                      'description':
+                          'Left hand servo angle strictly between 0 and 90 degrees (0=down, 90=up).',
                     },
                     'right_hand': {
                       'type': 'INTEGER',
-                      'description': 'Right hand servo angle (0 to 180).',
+                      'description':
+                          'Right hand servo angle strictly between 70 and 150 degrees (70=down, 150=up).',
                     },
                   },
                 },

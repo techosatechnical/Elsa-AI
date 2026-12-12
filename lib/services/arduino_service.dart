@@ -341,19 +341,23 @@ class ArduinoService extends ChangeNotifier {
 
   /// Directly controls neck, left hand, and/or right hand servos via JSON
   /// as parsed by `deserializeJson(doc, command)` in `robot_latest.ino`.
+  /// Enforces strict mechanical safety limits:
+  /// - Neck: 45°–135° (center 90°)
+  /// - Left Hand: 0°–90° (down 0°, up 90°)
+  /// - Right Hand: 70°–150° (down 70°, up 150°)
   Future<void> setServos({int? neck, int? leftHand, int? rightHand}) async {
     await _ensureNotTalking();
     final Map<String, int> payload = {};
     if (neck != null) {
-      _neckAngle = neck.clamp(0, 180);
+      _neckAngle = neck.clamp(45, 135);
       payload['servo'] = _neckAngle;
     }
     if (leftHand != null) {
-      _leftHandAngle = leftHand.clamp(0, 180);
+      _leftHandAngle = leftHand.clamp(0, 90);
       payload['left_hand'] = _leftHandAngle;
     }
     if (rightHand != null) {
-      _rightHandAngle = rightHand.clamp(0, 180);
+      _rightHandAngle = rightHand.clamp(70, 150);
       payload['right_hand'] = _rightHandAngle;
     }
     if (payload.isEmpty) return;
