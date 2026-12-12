@@ -393,12 +393,12 @@ class _HomeScreenState extends State<HomeScreen> {
                       if (hasError) ...[
                         const SizedBox(height: 16),
                         Text(
-                          _geminiLive.errorMessage!,
+                          'ELSA AI is unavailable right now. Please try again after some time.',
                           textAlign: TextAlign.center,
                           style: GoogleFonts.poppins(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w400,
-                            color: const Color(0xFFFCA5A5),
+                            fontSize: 15,
+                            fontWeight: FontWeight.w300,
+                            color: Colors.white70,
                           ),
                         ),
                       ],

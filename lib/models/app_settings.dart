@@ -25,7 +25,7 @@ class AppSettings {
   static bool get hasApiKey => geminiApiKey.trim().isNotEmpty;
 
   static const String defaultModel =
-      'models/gemini-2.5-flash-native-audio-preview-12-2025';
+      'models/gemini-3.1-flash-live-preview';
   static const String defaultVoice = 'Kore';
   static const String defaultComPort = String.fromEnvironment(
     'ARDUINO_COM_PORT',
@@ -87,8 +87,14 @@ class AppSettings {
         (savedPort == null || savedPort.isEmpty || savedPort == 'COM5')
             ? defaultComPort
             : savedPort;
+    final savedModel = prefs.getString('gemini_model_name');
+    final effectiveModel = (savedModel == null ||
+            savedModel.isEmpty ||
+            savedModel.contains('gemini-2.5-flash-native-audio'))
+        ? defaultModel
+        : savedModel;
     return AppSettings(
-      modelName: prefs.getString('gemini_model_name') ?? defaultModel,
+      modelName: effectiveModel,
       voiceName: prefs.getString('gemini_voice_name') ?? defaultVoice,
       languageMode: LanguageMode.fromCode(prefs.getString('language_mode')),
       comPort: effectivePort,

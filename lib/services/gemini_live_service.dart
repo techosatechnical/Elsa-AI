@@ -30,6 +30,7 @@ class GeminiLiveService extends ChangeNotifier {
   static const Duration _acousticGracePeriod = Duration(milliseconds: 350);
   static const Duration _responseWatchdogTimeout = Duration(seconds: 15);
   static const int _micFrameBytes = 3200; // 100ms @ 16kHz 16-bit mono PCM
+  static const int _preBufferBytes = 12000; // 250ms @ 24kHz 16-bit mono PCM cushion
 
   final ArduinoService arduinoService;
 
@@ -67,6 +68,7 @@ class GeminiLiveService extends ChangeNotifier {
   String _currentModelTurnRaw = '';
   String _liveTranscript = '';
   final List<int> _micBuffer = [];
+  final List<int> _audioPreBuffer = [];
 
   final List<ChatMessage> _messages = [];
   String? _activeUserMsgId;
@@ -125,9 +127,11 @@ class GeminiLiveService extends ChangeNotifier {
     try {
       await _initAudio();
 
+      final apiVersion =
+          settings.modelName.contains('gemini-3.1') ? 'v1alpha' : 'v1beta';
       final uri = Uri.parse(
         'wss://generativelanguage.googleapis.com/ws/'
-        'google.ai.generativelanguage.v1beta.GenerativeService.'
+        'google.ai.generativelanguage.$apiVersion.GenerativeService.'
         'BidiGenerateContent?key=${Uri.encodeQueryComponent(apiKey)}',
       );
 
@@ -553,6 +557,9 @@ class GeminiLiveService extends ChangeNotifier {
         _activeElsaMsgId = null;
         _currentModelTurnRaw = '';
 
+        // Flush any short audio still waiting in the pre-buffer cushion
+        _flushPreBufferAndStart();
+
         if (_activeStream != null) {
           try {
             _soloud.setDataIsEnded(_activeStream!);
@@ -577,29 +584,18 @@ class GeminiLiveService extends ChangeNotifier {
     _appendTranscript(MessageSender.elsa, chunk);
   }
 
-  /// Streams raw 24kHz mono 16-bit LE PCM directly into SoLoud's C++ buffer
-  /// stream (`BufferType.s16le`, `BufferingType.released`) — identical to NIRA.
+  /// Streams raw 24kHz mono 16-bit LE PCM into SoLoud's C++ buffer stream
+  /// with a 250ms pre-buffer cushion so brief model pauses on numbers or
+  /// special characters never starve the audio output.
   void _feedSoloudPcm24k(Uint8List pcmBytes) {
     if (pcmBytes.length < 2 || !_soloudInitialized) return;
     _clearTranscriptTimer?.cancel();
 
     try {
       if (_activeStream == null) {
-        _activeStream = _soloud.setBufferStream(
-          sampleRate: _outputSampleRate,
-          channels: Channels.mono,
-          format: BufferType.s16le,
-          bufferingType: BufferingType.released,
-        );
-        _soloud.addAudioDataStream(_activeStream!, pcmBytes);
-        _activeSoundHandle = _soloud.play(_activeStream!);
-
-        _isPlaying = true;
-        if (_state != LiveConnectionState.speaking) {
-          _state = LiveConnectionState.speaking;
-          if (_enableTalkingGestures) {
-            arduinoService.startTalking();
-          }
+        _audioPreBuffer.addAll(pcmBytes);
+        if (_audioPreBuffer.length >= _preBufferBytes) {
+          _flushPreBufferAndStart();
         }
       } else {
         _soloud.addAudioDataStream(_activeStream!, pcmBytes);
@@ -613,6 +609,34 @@ class GeminiLiveService extends ChangeNotifier {
       notifyListeners();
     });
     notifyListeners();
+  }
+
+  void _flushPreBufferAndStart() {
+    if (_activeStream != null || _audioPreBuffer.isEmpty || !_soloudInitialized) {
+      return;
+    }
+    try {
+      final initialChunk = Uint8List.fromList(_audioPreBuffer);
+      _audioPreBuffer.clear();
+
+      _activeStream = _soloud.setBufferStream(
+        sampleRate: _outputSampleRate,
+        channels: Channels.mono,
+        format: BufferType.s16le,
+        bufferingType: BufferingType.released,
+      );
+      _soloud.addAudioDataStream(_activeStream!, initialChunk);
+      _activeSoundHandle = _soloud.play(_activeStream!);
+
+      _isPlaying = true;
+      if (_state != LiveConnectionState.speaking) {
+        _state = LiveConnectionState.speaking;
+        if (_enableTalkingGestures) {
+          arduinoService.startTalking();
+        }
+      }
+      notifyListeners();
+    } catch (_) {}
   }
 
   /// Polls SoLoud every 100ms until the active voice handle has completely
@@ -672,6 +696,7 @@ class GeminiLiveService extends ChangeNotifier {
     _playbackPollTimer?.cancel();
     _playbackPollTimer = null;
     _gracePeriodTimer?.cancel();
+    _audioPreBuffer.clear();
     _isPlaying = false;
     _isModelResponding = false;
     _outputLevel = 0.0;
